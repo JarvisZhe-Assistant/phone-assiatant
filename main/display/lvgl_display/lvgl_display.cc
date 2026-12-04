@@ -13,6 +13,7 @@
 #include "jpg/image_to_jpeg.h"
 #include "lvgl_display.h"
 #include "lvgl_theme.h"
+#include "phone_gateway/gateway_integration.h"
 #include "settings.h"
 
 #define TAG "Display"
@@ -220,11 +221,20 @@ void LvglDisplay::UpdateStatusBar(bool update_all) {
         struct tm* tm_now = localtime(&now);
         if (tm_now->tm_year >= 2025 - 1900) {
             int cur_min = tm_now->tm_hour * 60 + tm_now->tm_min;
-            if (update_all || cur_min != last_displayed_clock_min_) {
+            char time_str[16];
+            strftime(time_str, sizeof(time_str), "%H:%M", tm_now);
+            char gateway_status[32] = {};
+            PhoneGateway::GetStatusText(gateway_status, sizeof(gateway_status));
+            std::string display_status = time_str;
+            if (gateway_status[0]) {
+                display_status += "  ";
+                display_status += gateway_status;
+            }
+            if (update_all || cur_min != last_displayed_clock_min_ ||
+                display_status != last_clock_status_) {
                 last_displayed_clock_min_ = cur_min;
-                char time_str[16];
-                strftime(time_str, sizeof(time_str), "%H:%M", tm_now);
-                SetStatus(time_str);
+                last_clock_status_ = display_status;
+                SetStatus(display_status.c_str());
             }
         } else {
             ESP_LOGW(TAG, "System time not set (tm_year=%d)", tm_now->tm_year);

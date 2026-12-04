@@ -1205,6 +1205,16 @@ endif()
 if(IDF_TARGET STREQUAL "esp32s3")
     list(APPEND MAIN_PRIV_REQUIRES_EXTRA esp_driver_usb_serial_jtag)
 endif()
+list(APPEND SOURCES "phone_gateway/gateway_integration.cc")
+if(CONFIG_PHONE_GATEWAY_CAPABLE)
+    if(NOT CONFIG_BT_BLUEDROID_ENABLED OR CONFIG_BT_BLE_50_FEATURES_SUPPORTED)
+        message(FATAL_ERROR "Phone gateway requires Bluedroid legacy BLE APIs; regenerate via scripts/build.py")
+    endif()
+    list(APPEND SOURCES "phone_gateway/gateway_manager.c" "phone_gateway/espnow_media.c")
+    list(APPEND INCLUDE_DIRS "phone_gateway")
+    list(APPEND MAIN_PRIV_REQUIRES_EXTRA bt esp_wifi mbedtls esp_driver_usb_serial_jtag)
+endif()
+
 idf_component_register(SRCS ${SOURCES}
                     EMBED_FILES ${LANG_SOUNDS} ${COMMON_SOUNDS}
                     INCLUDE_DIRS ${INCLUDE_DIRS}
@@ -1595,4 +1605,8 @@ if ("${size}" AND "${offset}")
     endif()
 else()
     message(STATUS "Assets partition not found, using v1 partition table")
+endif()
+
+if(CONFIG_PHONE_GATEWAY_CAPABLE AND NOT CMAKE_BUILD_EARLY_EXPANSION)
+    include("${CMAKE_CURRENT_LIST_DIR}/phone_gateway/espnow_tx_guard.cmake")
 endif()

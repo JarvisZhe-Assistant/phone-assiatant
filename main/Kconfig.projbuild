@@ -1249,3 +1249,29 @@ menu "TAIJIPAI_S3_CONFIG"
 endmenu
 
 endmenu
+
+# Hardware capability, deliberately no user-facing enable/disable option.
+config PHONE_GATEWAY_CAPABLE
+    bool
+    default y if IDF_TARGET_ESP32 || IDF_TARGET_ESP32S3
+    select BT_ENABLED
+    select BT_BLE_ENABLED
+    select BT_BLE_42_FEATURES_SUPPORTED
+    select BT_BLE_42_ADV_EN
+    select BT_BLE_42_SCAN_EN
+    select BT_ALLOCATION_FROM_SPIRAM_FIRST if SPIRAM
+    select SPIRAM_TRY_ALLOCATE_WIFI_LWIP if SPIRAM
+    select NVS_ALLOCATE_CACHE_IN_SPIRAM if SPIRAM
+    select BT_GATTC_ENABLE
+    select BT_GATTS_ENABLE
+
+# The project is parsed before SDK defaults. Fresh canonical builds select
+# legacy APIs for the classic peer; existing custom configurations are checked
+# by CMake instead of silently mixing incompatible host APIs.
+config BT_BLE_50_FEATURES_SUPPORTED
+    default n if PHONE_GATEWAY_CAPABLE
+
+# External Wi-Fi allocation requires static DMA TX buffers. The SDK default
+# of sixteen reserves too much internal SRAM alongside display, BLE and AFE.
+config ESP_WIFI_STATIC_TX_BUFFER_NUM
+    default 4 if PHONE_GATEWAY_CAPABLE && SPIRAM

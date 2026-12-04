@@ -10,6 +10,17 @@
 
 class Button {
 public:
+    enum class Event {
+        PressDown,
+        PressUp,
+        LongPress,
+        Click,
+        DoubleClick,
+        MultipleClick,
+        GestureEnd
+    };
+    static void SetConversationEventFilter(std::function<bool(Event)> filter);
+    void SetConversationRole();
     Button(button_handle_t button_handle);
     Button(gpio_num_t gpio_num, bool active_high = false, uint16_t long_press_time = 0, uint16_t short_press_time = 0, bool enable_power_save = false);
     ~Button();
@@ -22,6 +33,11 @@ public:
     void OnMultipleClick(std::function<void()> callback, uint8_t click_count = 3);
 
 protected:
+    bool FilterEvent(Event event);
+    bool conversation_role_ = false;
+    bool consumed_gesture_ = false;
+    bool gesture_in_progress_ = false;
+    static std::function<bool(Event)> conversation_filter_;
     gpio_num_t gpio_num_;
     button_handle_t button_handle_ = nullptr;
 

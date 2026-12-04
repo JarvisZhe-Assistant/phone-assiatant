@@ -7,6 +7,7 @@
 #include "display.h"
 #include "mcp_server.h"
 #include "mqtt_protocol.h"
+#include "phone_gateway/gateway_integration.h"
 #include "settings.h"
 #include "system_info.h"
 #include "text_glyph_payload.h"
@@ -66,6 +67,9 @@ bool Application::SetDeviceState(DeviceState state) { return state_machine_.Tran
 void Application::Initialize() {
     auto& board = Board::GetInstance();
     SetDeviceState(kDeviceStateStarting);
+
+    // Reserve BLE controller memory before AFE and wake-word allocations.
+    PhoneGateway::Initialize();
 
     // Setup the display
     auto display = board.GetDisplay();
@@ -299,6 +303,9 @@ void Application::Run() {
             clock_ticks_++;
             auto display = Board::GetInstance().GetDisplay();
             display->UpdateStatusBar();
+            // Update the clock/status first. Gateway notifications are shown
+            // afterward so SetStatus() cannot hide the device-selection text.
+            PhoneGateway::Tick();
 
             // Print debug info every 10 seconds
             if (clock_ticks_ % 10 == 0) {
@@ -809,7 +816,10 @@ void Application::DismissAlert() {
     }
 }
 
-void Application::ToggleChatState() { xEventGroupSetBits(event_group_, MAIN_EVENT_TOGGLE_CHAT); }
+void Application::ToggleChatState() {
+    if (!PhoneGateway::ConsumeConversationAction())
+        xEventGroupSetBits(event_group_, MAIN_EVENT_TOGGLE_CHAT);
+}
 
 void Application::StartListening() { xEventGroupSetBits(event_group_, MAIN_EVENT_START_LISTENING); }
 

@@ -25,6 +25,7 @@ Read the closest existing implementation before adding a new one. Prefer the nar
 ## Required Rules
 
 - Preserve unrelated worktree changes and keep patches focused.
+- For phone-assistant work, use this repository for the XiaoZhi host and `D:\work\phone-assiatant-gateway` for the classic ESP32 gateway. Treat `D:\work\xiaozhi-realtime` and `D:\work\Bluetooth-gateway` as reference sources unless the user explicitly requests changes there. See `designxiaozhi/repository-layout.md` for migration status and scope.
 - A build must export exactly one board factory through `DECLARE_BOARD(...)`.
 - Never alter an existing board's pins to support different hardware. Add a uniquely named board or release variant; board identity affects OTA compatibility.
 - Core code depends on `Board` interfaces, never a concrete board class or board `config.h`.
@@ -36,7 +37,7 @@ Read the closest existing implementation before adding a new one. Prefer the nar
 - Validate network input and preserve `cJSON` ownership. NVS keys are persistent API and require migration when changed.
 - Guard target-specific features with Kconfig/component rules. Do not assume every target has PSRAM or S3/P4 resources.
 - Do not manually edit generated/vendor output: `build/`, `releases/`, `managed_components/`, `components/`, `sdkconfig*`, `main/assets/lang_config.h`, or generated mmap headers.
-- Format only touched C/C++ files with the repository `.clang-format`; avoid unrelated mass formatting.
+- Follow minimal-intrusion changes: modify only code necessary for the requested functionality or fix. Preserve existing formatting, include order, and unrelated code; do not perform incidental cleanup or refactoring. Apply the repository `.clang-format` only to newly added or functionally changed lines, never entire existing files.
 
 ## Boards and Configuration
 
@@ -84,6 +85,7 @@ The build script changes local `sdkconfig` and build state. Do not assume the bu
 ## Authoritative Documentation
 
 - Overview and SDK policy: `README.md`
+- Phone-assistant repository layout and development boundaries: `designxiaozhi/repository-layout.md`
 - Board guide: `docs/custom-board.md`
 - Audio design: `main/audio/README.md`
 - Code style: `docs/code_style.md`
