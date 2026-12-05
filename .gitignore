@@ -19,3 +19,7 @@ artifacts/
 *.bin
 mmap_generate_*.h
 .clangd
+
+# Local ESP-IDF build directories and build/test logs
+/build-*/
+/*.log

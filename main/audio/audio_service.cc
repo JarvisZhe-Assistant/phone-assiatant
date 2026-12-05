@@ -1,6 +1,7 @@
 #include "audio_service.h"
 #include <esp_log.h>
 #include <cstring>
+#include "phone_gateway/phone_audio_dsp.h"
 
 #define RATE_CVT_CFG(_src_rate, _dest_rate, _channel)                                        \
     (esp_ae_rate_cvt_cfg_t) {                                                                \
@@ -85,7 +86,8 @@ void AudioService::Initialize(AudioCodec* codec) {
     audio_engine_ = std::make_unique<LiteAudioEngine>();
 #endif
     audio_engine_->OnOutput([this](std::vector<int16_t>&& data) {
-        PushTaskToEncodeQueue(kAudioTaskTypeEncodeToSendQueue, std::move(data));
+        if (!input_suspended_.load())
+            PushTaskToEncodeQueue(kAudioTaskTypeEncodeToSendQueue, std::move(data));
     });
     audio_engine_->OnVadStateChange([this](bool speaking) {
         voice_detected_ = speaking;
@@ -192,7 +194,29 @@ void AudioService::Stop() {
     }
 }
 
+void AudioService::SetInputSuspended(bool suspended) {
+    const bool changed = input_suspended_.exchange(suspended) != suspended;
+    if (!changed)
+        return;
+    {
+        std::lock_guard<std::mutex> lock(input_io_mutex_);
+        if (suspended && codec_ && codec_->input_enabled())
+            codec_->EnableInput(false);
+    }
+    std::lock_guard<std::mutex> lock(audio_queue_mutex_);
+    audio_encode_queue_.clear();
+    audio_send_queue_.clear();
+    phone_monitor_head_ = phone_monitor_used_ = 0;
+}
+
 bool AudioService::ReadAudioData(std::vector<int16_t>& data, int sample_rate, int samples) {
+    std::lock_guard<std::mutex> input_lock(input_io_mutex_);
+    if (input_suspended_.load()) {
+        if (codec_->input_enabled())
+            codec_->EnableInput(false);
+        vTaskDelay(pdMS_TO_TICKS(20));
+        return false;
+    }
     if (!codec_->input_enabled()) {
         esp_timer_stop(audio_power_timer_);
         esp_timer_start_periodic(audio_power_timer_, AUDIO_POWER_CHECK_INTERVAL_MS * 1000);
@@ -222,6 +246,13 @@ bool AudioService::ReadAudioData(std::vector<int16_t>& data, int sample_rate, in
         if (!codec_->InputData(data)) {
             return false;
         }
+    }
+
+    if (input_suspended_.load()) {
+        if (codec_->input_enabled())
+            codec_->EnableInput(false);
+        data.clear();
+        return false;
     }
 
     /* Update the last input time */
@@ -326,14 +357,22 @@ void AudioService::AudioInputTask() {
 void AudioService::AudioOutputTask() {
     while (true) {
         std::unique_lock<std::mutex> lock(audio_queue_mutex_);
-        audio_queue_cv_.wait(
-            lock, [this]() { return !audio_playback_queue_.empty() || service_stopped_.load(); });
+        audio_queue_cv_.wait(lock, [this]() {
+            return !audio_playback_queue_.empty() || phone_monitor_used_ >= 320 ||
+                   service_stopped_.load();
+        });
         if (service_stopped_.load()) {
             break;
         }
 
-        auto task = std::move(audio_playback_queue_.front());
-        audio_playback_queue_.pop_front();
+        AudioTask task{};
+        const bool cloud_audio = !audio_playback_queue_.empty();
+        if (cloud_audio) {
+            task = std::move(audio_playback_queue_.front());
+            audio_playback_queue_.pop_front();
+        } else {
+            task.pcm.resize(codec_->output_sample_rate() / 50, 0);
+        }
         output_in_flight_ = true;
         audio_queue_cv_.notify_all();
         lock.unlock();
@@ -348,7 +387,38 @@ void AudioService::AudioOutputTask() {
             callbacks_.on_playback_progress(task.playback_id, task.media_position_ms);
         }
 
-        codec_->OutputData(task.pcm);
+        // Mirror the original AI PCM, never the local phone monitor or mixed output.
+        if (cloud_audio && callbacks_.on_playback_pcm) {
+            callbacks_.on_playback_pcm(task.pcm, codec_->output_sample_rate());
+        }
+        if (input_suspended_.load()) {
+            const size_t quantum = codec_->output_sample_rate() / 50;
+            std::vector<int16_t> output;
+            output.reserve(quantum);
+            for (size_t offset = 0; offset < task.pcm.size(); offset += quantum) {
+                const size_t count = std::min(quantum, task.pcm.size() - offset);
+                output.assign(task.pcm.begin() + offset, task.pcm.begin() + offset + count);
+                {
+                    std::lock_guard<std::mutex> monitor_lock(audio_queue_mutex_);
+                    const size_t take =
+                        std::min(phone_monitor_used_, count * 16000 / codec_->output_sample_rate());
+                    if (take) {
+                        for (size_t i = 0; i < count; ++i) {
+                            const size_t index = i * 16000 / codec_->output_sample_rate();
+                            if (index < take)
+                                output[i] = PhoneGateway::MixPcm(
+                                    output[i], phone_monitor_[(phone_monitor_head_ + index) %
+                                                              phone_monitor_.size()]);
+                        }
+                        phone_monitor_head_ = (phone_monitor_head_ + take) % phone_monitor_.size();
+                        phone_monitor_used_ -= take;
+                    }
+                }
+                codec_->OutputData(output);
+            }
+        } else {
+            codec_->OutputData(task.pcm);
+        }
 
         /* Update the last output time */
         last_output_time_ = std::chrono::steady_clock::now();
@@ -376,6 +446,32 @@ void AudioService::AudioOutputTask() {
     }
 
     ESP_LOGW(TAG, "Audio output task stopped");
+}
+
+void AudioService::PushExternalPcm(std::vector<int16_t>&& pcm) {
+    if (input_suspended_.load() && pcm.size() == static_cast<size_t>(encoder_frame_size_)) {
+        PushTaskToEncodeQueue(kAudioTaskTypeEncodeToSendQueue, std::move(pcm));
+    }
+}
+
+void AudioService::PushExternalPlaybackPcm(std::vector<int16_t>&& pcm, int sample_rate) {
+    if (sample_rate != 16000 || pcm.size() != 320 || !input_suspended_.load())
+        return;
+    std::lock_guard<std::mutex> lock(audio_queue_mutex_);
+    if (service_stopped_.load())
+        return;
+    if (phone_monitor_.empty())
+        phone_monitor_.resize(960);
+    if (phone_monitor_used_ + pcm.size() > phone_monitor_.size()) {
+        phone_monitor_head_ = (phone_monitor_head_ + 320) % phone_monitor_.size();
+        phone_monitor_used_ -= 320;
+    }
+    for (const auto sample : pcm) {
+        phone_monitor_[(phone_monitor_head_ + phone_monitor_used_) % phone_monitor_.size()] =
+            sample;
+        ++phone_monitor_used_;
+    }
+    audio_queue_cv_.notify_all();
 }
 
 void AudioService::OpusCodecTask() {

@@ -61,6 +61,11 @@ static gp_authorization_t s_authorization;
 static gp_packet_t s_pending, s_readback;
 static gm_now_link_t s_link;
 static phone_status_t s_remote_phone;
+// Keep the physical microphone closed across a lost heartbeat. Only a new
+// authenticated phone status or explicit unbinding may release this latch.
+static atomic_bool s_remote_call_active;
+static uint64_t s_remote_session;
+static uint32_t s_remote_generation;
 static phone_request_t s_phone_request;
 static uint16_t s_ack_sequence;
 static uint8_t s_ack_command, s_ack_result;
@@ -537,6 +542,7 @@ static void forget(void) {
     s_selection_until = 0;
     memset(s_found, 0, sizeof(s_found));
     s_next_scan = now_ms() + 1000;
+    atomic_store(&s_remote_call_active, false);
     set_ready(false);
     s_have_binding = s_have_pending = s_verifying = s_ui_active = false;
     mbedtls_platform_zeroize(&s_active, sizeof(s_active));
@@ -771,6 +777,10 @@ static void control_tick(void) {
             set_ready(true);
             s_last_link = now;
             s_remote_phone = in.phone;
+            atomic_store(&s_remote_call_active,
+                         in.phone.phase == PHONE_ACTIVE && in.phone.active);
+            s_remote_session = in.session;
+            s_remote_generation = in.generation;
             s_remote_hfp = in.hfp;
             s_remote_sco = in.sco;
             s_remote_rate = in.rate;
@@ -1101,6 +1111,18 @@ bool gateway_manager_espnow_peer(uint8_t peer[6], uint8_t keys[32]) {
 bool gateway_manager_phone_auto_answer_ready(void) {
     return (!s_have_binding && !s_have_pending) ||
            (s_ready && s_last_link && now_ms() - s_last_link < GM_NOW_FRESH_MS);
+}
+bool gateway_manager_phone_active(void) {
+    return atomic_load(&s_remote_call_active);
+}
+bool gateway_manager_media_matches(uint64_t session, uint32_t generation, unsigned rate) {
+    if (!s_mutex)
+        return false;
+    xSemaphoreTakeRecursive(s_mutex, portMAX_DELAY);
+    const bool matches = s_ready && s_remote_session == session &&
+                         s_remote_generation == generation && s_remote_rate == rate;
+    xSemaphoreGiveRecursive(s_mutex);
+    return matches;
 }
 uint8_t gateway_manager_peer_audio_codecs(void) { return s_ready ? s_codecs : 1; }
 bool gateway_manager_ui_active(void) { return s_ui_active; }

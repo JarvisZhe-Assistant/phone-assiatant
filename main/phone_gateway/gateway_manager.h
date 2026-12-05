@@ -35,6 +35,8 @@ bool gateway_manager_espnow_peer(uint8_t peer[6], uint8_t keys[32]);
 // Bound assistants must have a fresh authenticated heartbeat before ATA.
 // Unbound standalone HFP diagnostics do not require an assistant.
 bool gateway_manager_phone_auto_answer_ready(void);
+bool gateway_manager_phone_active(void);
+bool gateway_manager_media_matches(uint64_t session, uint32_t generation, unsigned rate);
 // Peer receive capabilities from the authenticated control channel; legacy=PCM.
 uint8_t gateway_manager_peer_audio_codecs(void);
 void gateway_manager_note_media(bool transmit);

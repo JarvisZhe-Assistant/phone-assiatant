@@ -87,6 +87,9 @@ struct AudioServiceCallbacks {
     // Fired when the decode/playback queues and their in-flight work are drained.
     std::function<void(void)> on_playback_drained;
     std::function<void(uint32_t playback_id, uint32_t media_position_ms)> on_playback_progress;
+    // Called from the audio output task with decoded PCM before it reaches the codec.
+    // The callback must enqueue or copy quickly and never block the audio task.
+    std::function<void(const std::vector<int16_t>& pcm, int sample_rate)> on_playback_pcm;
 };
 
 enum AudioTaskType {
@@ -119,6 +122,11 @@ public:
     void Initialize(AudioCodec* codec);
     void Start();
     void Stop();
+    // Phone calls own the media path; suspend hardware microphone capture while
+    // keeping the speaker and decoder available for call audio.
+    void SetInputSuspended(bool suspended);
+    bool input_suspended() const { return input_suspended_.load(); }
+    bool hardware_input_enabled() const { return codec_ && codec_->input_enabled(); }
     void EncodeWakeWord();
     std::unique_ptr<AudioStreamPacket> PopWakeWordPacket();
     const std::string& GetLastWakeWord() const;
@@ -146,6 +154,10 @@ public:
     std::unique_ptr<AudioStreamPacket> PopPacketFromSendQueue();
     void PlaySound(const std::string_view& sound);
     bool ReadAudioData(std::vector<int16_t>& data, int sample_rate, int samples);
+    // Inject an external 16 kHz mono frame into the normal XiaoZhi uplink encoder.
+    // This is used by the phone gateway while the hardware microphone is suspended.
+    void PushExternalPcm(std::vector<int16_t>&& pcm);
+    void PushExternalPlaybackPcm(std::vector<int16_t>&& pcm, int sample_rate);
     void ResetDecoder();
     void SetModelsList(srmodel_list_t* models_list);
 
@@ -158,6 +170,7 @@ private:
     void* opus_decoder_ = nullptr;
     std::mutex decoder_mutex_;
     std::mutex input_resampler_mutex_;
+    std::mutex input_io_mutex_;
     esp_ae_rate_cvt_handle_t input_resampler_ = nullptr;
     esp_ae_rate_cvt_handle_t output_resampler_ = nullptr;
 
@@ -191,6 +204,10 @@ private:
         audio_testing_queue_;
     FixedQueue<AudioTask, MAX_ENCODE_TASKS_IN_QUEUE> audio_encode_queue_;
     FixedQueue<AudioTask, MAX_PLAYBACK_TASKS_IN_QUEUE> audio_playback_queue_;
+    // Independent 60 ms monitor ring; never extends the cloud playback queue.
+    std::vector<int16_t> phone_monitor_;
+    size_t phone_monitor_head_ = 0;
+    size_t phone_monitor_used_ = 0;
     bool decode_in_flight_ = false;
     bool output_in_flight_ = false;
     bool playback_drained_notified_ = true;
@@ -207,6 +224,7 @@ private:
 #endif
     std::atomic<bool> service_stopped_{true};
     std::atomic<bool> audio_input_need_warmup_{false};
+    std::atomic<bool> input_suspended_{false};
 
     esp_timer_handle_t audio_power_timer_ = nullptr;
     std::chrono::steady_clock::time_point last_input_time_;

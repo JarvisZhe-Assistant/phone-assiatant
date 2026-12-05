@@ -100,6 +100,9 @@ void Application::Initialize() {
     callbacks.on_playback_progress = [this](uint32_t playback_id, uint32_t media_position_ms) {
         notify_player_.OnPlaybackProgress(playback_id, media_position_ms);
     };
+    callbacks.on_playback_pcm = [](const std::vector<int16_t>& pcm, int sample_rate) {
+        PhoneGateway::QueuePlaybackPcm(pcm, sample_rate);
+    };
     audio_service_.SetCallbacks(callbacks);
 
     // Load local fonts, images and speech models before starting the network. A pending
@@ -598,7 +601,7 @@ void Application::InitializeProtocol() {
     });
 
     protocol_->OnIncomingAudio([this](std::unique_ptr<AudioStreamPacket> packet) {
-        if (GetDeviceState() == kDeviceStateSpeaking) {
+        if (GetDeviceState() == kDeviceStateSpeaking || phone_gateway_mode_) {
             audio_service_.PushPacketToDecodeQueue(std::move(packet));
         }
     });
@@ -822,6 +825,46 @@ void Application::ToggleChatState() {
 }
 
 void Application::StartListening() { xEventGroupSetBits(event_group_, MAIN_EVENT_START_LISTENING); }
+
+bool Application::StartPhoneGateway() {
+    if (phone_gateway_mode_ && protocol_ && protocol_->IsAudioChannelOpened())
+        return true;
+    if (!protocol_) {
+        ESP_LOGW(TAG, "Phone gateway cannot start before XiaoZhi protocol activation");
+        return false;
+    }
+    phone_gateway_mode_ = true;
+    audio_service_.SetInputSuspended(true);
+    audio_service_.EnableVoiceProcessing(false);
+    audio_service_.EnableWakeWordDetection(false);
+    audio_service_.ResetDecoder();
+    listening_mode_ = kListeningModeRealtime;
+    SetDeviceState(kDeviceStateIdle);
+    SetDeviceState(kDeviceStateConnecting);
+    Board::GetInstance().SetPowerSaveLevel(PowerSaveLevel::PERFORMANCE);
+    if (!protocol_->IsAudioChannelOpened() && !protocol_->OpenAudioChannel()) {
+        phone_gateway_mode_ = false;
+        SetDeviceState(kDeviceStateIdle);
+        ESP_LOGE(TAG, "Phone gateway failed to open XiaoZhi audio channel");
+        return false;
+    }
+    protocol_->SendStartListening(kListeningModeRealtime);
+    SetDeviceState(kDeviceStateListening);
+    ESP_LOGI(TAG, "Phone gateway audio session started (external PCM uplink)");
+    return true;
+}
+
+void Application::StopPhoneGateway() {
+    if (!phone_gateway_mode_)
+        return;
+    phone_gateway_mode_ = false;
+    audio_service_.ResetDecoder();
+    audio_service_.SetInputSuspended(false);
+    SetDeviceState(kDeviceStateIdle);
+    if (protocol_ && protocol_->IsAudioChannelOpened())
+        protocol_->CloseAudioChannel();
+    ESP_LOGI(TAG, "Phone gateway audio session stopped");
+}
 
 void Application::StopListening() { xEventGroupSetBits(event_group_, MAIN_EVENT_STOP_LISTENING); }
 
@@ -1051,6 +1094,14 @@ void Application::HandleStateChangedEvent() {
     auto display = board.GetDisplay();
     auto led = board.GetLed();
     led->OnStateChanged();
+
+    if (phone_gateway_mode_) {
+        audio_service_.EnableVoiceProcessing(false);
+        audio_service_.EnableWakeWordDetection(false);
+        display->SetStatus(new_state == kDeviceStateSpeaking ? Lang::Strings::SPEAKING
+                                                             : Lang::Strings::LISTENING);
+        return;
+    }
 
     switch (new_state) {
         case kDeviceStateUnknown:

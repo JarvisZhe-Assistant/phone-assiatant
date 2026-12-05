@@ -3,9 +3,12 @@
 
 #if CONFIG_PHONE_GATEWAY_CAPABLE
 #include <cstdio>
+#include <cstdlib>
+#include <cstring>
 #include <string>
 #include "application.h"
 #include "assets/lang_config.h"
+#include "audio_codec.h"
 #include "board.h"
 #include "button.h"
 #include "display.h"
@@ -15,6 +18,7 @@
 #include "esp_log.h"
 #include "freertos/task.h"
 #include "gateway_manager.h"
+#include "phone_media_bridge.h"
 
 namespace {
 bool Busy() { return Application::GetInstance().GetDeviceState() != kDeviceStateIdle; }
@@ -31,7 +35,25 @@ void Console(void*) {
         if (ch == '\r' || ch == '\n') {
             if (used && !overflow) {
                 line[used] = 0;
-                if (!gateway_manager_command(line))
+                if (strcmp(line, "gateway volume") == 0) {
+                    Application::GetInstance().Schedule([]() {
+                        if (auto* codec = Board::GetInstance().GetAudioCodec())
+                            printf("GATEWAY_AUDIO volume=%d\n", codec->output_volume());
+                    });
+                } else if (strncmp(line, "gateway volume ", 15) == 0) {
+                    char* end = nullptr;
+                    const long volume = strtol(line + 15, &end, 10);
+                    if (end == line + 15 || *end || volume < 0 || volume > 100) {
+                        puts("GATEWAY_ERROR volume_range_0_100");
+                    } else {
+                        Application::GetInstance().Schedule([volume]() {
+                            if (auto* codec = Board::GetInstance().GetAudioCodec()) {
+                                codec->SetOutputVolume(static_cast<int>(volume));
+                                printf("GATEWAY_AUDIO volume=%d\n", codec->output_volume());
+                            }
+                        });
+                    }
+                } else if (!gateway_manager_command(line))
                     puts("GATEWAY_ERROR unknown_command");
             } else if (overflow)
                 puts("GATEWAY_ERROR command_too_long");
@@ -68,6 +90,7 @@ void Initialize() {
         ESP_LOGE("PhoneGateway", "initialization failed: %s", esp_err_to_name(result));
         return;
     }
+    StartMediaBridge();
     Button::SetConversationEventFilter([](Button::Event event) {
         if (!gateway_manager_ui_active())
             return false;
@@ -95,6 +118,21 @@ void Initialize() {
 
 void Tick() {
 #if CONFIG_PHONE_GATEWAY_CAPABLE
+    static bool phone_input_suspended = false;
+    static int64_t next_start = 0;
+    const bool phone_active = gateway_manager_phone_active();
+    if (phone_active != phone_input_suspended) {
+        phone_input_suspended = phone_active;
+        Application::GetInstance().GetAudioService().SetInputSuspended(phone_active);
+        ESP_LOGI("PhoneGateway", "phone microphone %s", phone_active ? "suspended" : "resumed");
+        if (!phone_active)
+            Application::GetInstance().StopPhoneGateway();
+        next_start = 0;
+    }
+    if (phone_active && esp_timer_get_time() >= next_start) {
+        next_start = esp_timer_get_time() + 5000000;
+        Application::GetInstance().StartPhoneGateway();
+    }
     static uint32_t revision = 0;
     char message[128];
     if (gateway_manager_ui_snapshot(message, sizeof(message), &revision) && message[0]) {
@@ -140,5 +178,14 @@ bool ConsumeConversationAction() {
     }
 #endif
     return false;
+}
+
+void QueuePlaybackPcm(const std::vector<int16_t>& pcm, int sample_rate) {
+#if CONFIG_PHONE_GATEWAY_CAPABLE
+    EnqueuePlaybackPcm(pcm, sample_rate);
+#else
+    (void)pcm;
+    (void)sample_rate;
+#endif
 }
 }  // namespace PhoneGateway
