@@ -17,12 +17,36 @@
 
 #include "application.h"
 #include "board.h"
+#include "sdkconfig.h"
+#if CONFIG_PHONE_GATEWAY_CAPABLE
+#include "gateway_manager.h"
+#include "phone_control.h"
+#endif
 
 #define TAG "MCP"
 
 McpServer::McpServer() {}
 
 McpServer::~McpServer() = default;
+
+void McpServer::SetPhoneMode(bool enabled) {
+    std::lock_guard lock(tools_mutex_);
+    phone_mode_ = enabled;
+    ESP_LOGI(TAG, "phone tool mode=%s", enabled ? "hang_up_only" : "normal");
+}
+
+void McpServer::AddPhoneTools() {
+#if CONFIG_PHONE_GATEWAY_CAPABLE
+    AddTool("self.phone.hang_up",
+            "挂断当前正在进行的电话。当用户明确表示要结束通话时调用，例如“挂断吧”、“挂电话”、“拜拜”、“再见”、“不用聊了”、“结束通话”或“先这样”。只有用户明确要求结束电话时才调用；普通寒暄、对话中的“再见”或表达暂时犹豫时不要调用。",
+            PropertyList(), [](const PropertyList&) -> ToolResult {
+                if (!gateway_manager_phone_command(GATEWAY_PHONE_CMD_REJECT)) {
+                    return std::unexpected("Phone hang-up request could not be queued");
+                }
+                return std::string("Phone hang-up requested");
+            });
+#endif
+}
 
 void McpServer::LogToolInventory() const {
     std::lock_guard lock(tools_mutex_);
@@ -57,6 +81,9 @@ void McpServer::RemoveTool(std::string_view name) {
 
 std::shared_ptr<McpTool> McpServer::FindTool(std::string_view name) const {
     std::lock_guard lock(tools_mutex_);
+    if (phone_mode_ && name != "self.phone.hang_up") {
+        return nullptr;
+    }
     auto tool = std::find_if(tools_.begin(), tools_.end(),
                              [name](const auto& item) { return item->name() == name; });
     return tool == tools_.end() ? nullptr : *tool;
@@ -352,6 +379,11 @@ void McpServer::GetToolsList(const McpRequestContext& context, const std::string
     {
         std::lock_guard lock(tools_mutex_);
         tools = tools_;
+    }
+    if (phone_mode_) {
+        std::erase_if(tools, [](const auto& tool) { return tool->name() != "self.phone.hang_up"; });
+    } else {
+        std::erase_if(tools, [](const auto& tool) { return tool->name() == "self.phone.hang_up"; });
     }
     auto it = tools.begin();
     if (!cursor.empty()) {

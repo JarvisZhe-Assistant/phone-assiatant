@@ -16,6 +16,7 @@ public:
     ~WebsocketProtocol();
 
     bool Start() override;
+    void Restart() override;
     bool SendAudio(std::unique_ptr<AudioStreamPacket> packet) override;
     bool OpenAudioChannel() override;
     void CloseAudioChannel(bool send_goodbye = true) override;

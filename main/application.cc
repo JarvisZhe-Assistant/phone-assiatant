@@ -126,6 +126,7 @@ void Application::Initialize() {
     auto& mcp_server = McpServer::GetInstance();
     mcp_server.AddCommonTools();
     mcp_server.AddUserOnlyTools();
+    mcp_server.AddPhoneTools();
     // Registration is complete here, so this is the only place the whole inventory exists.
     // It is logged because a server that accepts a bounded number of tools drops the rest
     // quietly: the only sign on this device was an alert at boot and a sad face, which is
@@ -834,6 +835,11 @@ bool Application::StartPhoneGateway() {
         return false;
     }
     phone_gateway_mode_ = true;
+    McpServer::GetInstance().SetPhoneMode(true);
+    // The server fetches the MCP catalog at control-channel setup. Restart the
+    // existing transport so the phone-only catalog is visible before the call.
+    if (protocol_)
+        protocol_->Restart();
     audio_service_.SetInputSuspended(true);
     audio_service_.EnableVoiceProcessing(false);
     audio_service_.EnableWakeWordDetection(false);
@@ -858,11 +864,12 @@ void Application::StopPhoneGateway() {
     if (!phone_gateway_mode_)
         return;
     phone_gateway_mode_ = false;
+    McpServer::GetInstance().SetPhoneMode(false);
     audio_service_.ResetDecoder();
     audio_service_.SetInputSuspended(false);
     SetDeviceState(kDeviceStateIdle);
-    if (protocol_ && protocol_->IsAudioChannelOpened())
-        protocol_->CloseAudioChannel();
+    if (protocol_)
+        protocol_->Restart();
     ESP_LOGI(TAG, "Phone gateway audio session stopped");
 }
 

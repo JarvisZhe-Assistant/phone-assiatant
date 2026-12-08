@@ -461,6 +461,8 @@ public:
 
     void AddCommonTools();
     void AddUserOnlyTools();
+    void AddPhoneTools();
+    void SetPhoneMode(bool enabled);
     // Print the inventory once registration is complete. Deliberately states the counts and
     // nothing else: how many a server will accept is the server's policy, not something the
     // firmware should hardcode a number for. The counts are enough - whoever adds a tool can
@@ -499,6 +501,7 @@ private:
 
     mutable std::mutex tools_mutex_;
     std::vector<std::shared_ptr<McpTool>> tools_;
+    bool phone_mode_ = false;
 };
 
 #endif  // MCP_SERVER_H

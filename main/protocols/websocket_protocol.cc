@@ -21,6 +21,10 @@ bool WebsocketProtocol::Start() {
     return true;
 }
 
+void WebsocketProtocol::Restart() {
+    CloseAudioChannel(false);
+}
+
 bool WebsocketProtocol::SendAudio(std::unique_ptr<AudioStreamPacket> packet) {
     if (websocket_ == nullptr || !websocket_->IsConnected()) {
         return false;

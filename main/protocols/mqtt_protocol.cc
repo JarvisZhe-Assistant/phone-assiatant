@@ -80,6 +80,12 @@ MqttProtocol::~MqttProtocol() {
 
 bool MqttProtocol::Start() { return StartMqttClient(false); }
 
+void MqttProtocol::Restart() {
+    CloseAudioChannel(false);
+    mqtt_.reset();
+    StartMqttClient(false);
+}
+
 bool MqttProtocol::StartMqttClient(bool report_error) {
     if (mqtt_ != nullptr) {
         ESP_LOGW(TAG, "Mqtt client already started");
